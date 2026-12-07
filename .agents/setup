@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb to build, run in the emulator and publish this Pebble app.
+# Runs once per fresh orb and again on stale snapshots, so every step skips work already done.
+# To move to a newer SDK or pebble tool, change the versions below (see AGENTS.md).
+set -euo pipefail
+
+PEBBLE_TOOL_VERSION=5.3.0
+PEBBLE_SDK_VERSION=4.44
+
+step() { printf '\n== %s\n' "$*"; }
+SECONDS=0
+
+# The emulator's runtime libraries (https://developer.repebble.com/sdk/, Ubuntu list).
+step "System packages"
+packages=(libsdl2-2.0-0 libglib2.0-0t64 libpixman-1-0 zlib1g libsndio7.0)
+missing=()
+for p in "${packages[@]}"; do
+  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || missing+=("$p")
+done
+if ((${#missing[@]})); then
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+else
+  echo "already installed"
+fi
+
+# pebble-tool supports Python 3.10 to 3.13, not 3.14; uv provides 3.13 if the system lacks it.
+step "pebble-tool $PEBBLE_TOOL_VERSION"
+uv tool install --quiet --python 3.13 "pebble-tool==$PEBBLE_TOOL_VERSION"
+export PATH="$HOME/.local/bin:$PATH"
+
+step "Pebble SDK $PEBBLE_SDK_VERSION"
+if [[ -d "$HOME/.local/share/pebble-sdk/SDKs/$PEBBLE_SDK_VERSION/sdk-core" ]]; then
+  echo "already installed"
+else
+  pebble sdk install "$PEBBLE_SDK_VERSION"
+fi
+pebble sdk activate "$PEBBLE_SDK_VERSION"
+
+step "Done in ${SECONDS}s"
+pebble --version
