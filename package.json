@@ -1,0 +1,38 @@
+{
+  "name": "mirepoix-pebble",
+  "author": "Chris Biagini",
+  "license": "MIT",
+  "version": "0.1.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Mirepoix",
+    "uuid": "6ec34c6a-b918-47c9-96e3-c81e36c69830",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["emery"],
+    "capabilities": ["configurable"],
+    "usesPermissions": [
+      { "name": "Internet", "parameters": { "domains": ["mirepoix.recipes"] } }
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": [
+      "Ready",
+      "Chunk",
+      "ChunkIndex",
+      "ChunkLast",
+      "Status",
+      "Ack",
+      "Cmd",
+      "ItemId",
+      "Checked",
+      "Text"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}
