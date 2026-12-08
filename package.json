@@ -38,6 +38,7 @@
     ],
     "resources": {
       "media": [
+        { "type": "bitmap", "name": "MENU_ICON", "file": "images/menu_icon.png", "menuIcon": true },
         { "type": "font", "name": "ALLO_BOLD_22", "file": "fonts/Allo-Bold.ttf", "characterRegex": "[ -~\u00a0-\u017f\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026]" },
         { "type": "font", "name": "ALLO_SEMIBOLD_16", "file": "fonts/Allo-SemiBold.ttf", "characterRegex": "[ -~\u00a0-\u017f\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026]" },
         { "type": "font", "name": "ALLO_BOLD_14", "file": "fonts/Allo-Bold.ttf", "characterRegex": "[ -~\u00a0-\u017f\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026]" },
