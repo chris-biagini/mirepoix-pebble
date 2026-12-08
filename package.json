@@ -14,7 +14,12 @@
     "targetPlatforms": ["emery"],
     "capabilities": ["configurable"],
     "usesPermissions": [
-      { "name": "Internet", "parameters": { "domains": ["mirepoix.recipes"] } }
+      {
+        "name": "Internet",
+        "parameters": { "domains": ["mirepoix.recipes"] },
+        "reason": "To read your grocery list and check items off",
+        "required": true
+      }
     ],
     "watchapp": {
       "watchface": false

@@ -9,6 +9,8 @@
 // - To the watch: the list as lines, `A\t<aisle>` then `I\t<checked 0|1>\t<name>\t<quantity>\t<id>`
 //   per item (id empty when it equals the name), in `Chunk` messages numbered by `ChunkIndex`, the
 //   last marked `ChunkLast`. `Status` is a one-line note for the watch's footer.
+// - `Ready` 1 goes to the watch first; the watch sends nothing until it arrives. Both halves send
+//   one message at a time and retry a failed one with a growing delay.
 // - From the watch: `Cmd` 1 refreshes; `Cmd` 2 checks (`Checked` 1) or unchecks item `ItemId`.
 // - A check the network refused is kept in localStorage and replayed on the next launch, oldest
 //   first, with `intent_at` set to when it was made, so a partner's later change wins (#8819).
@@ -29,7 +31,11 @@ function pending() {
 function savePending(list) { localStorage.setItem('pending', JSON.stringify(list)); }
 
 // --- Outbound to the watch: one message at a time, each sent after the last is acked. ---
+// A failed message is retried after 1, 2, 4 and 8 s. If it still fails, the rest of the queue is
+// dropped too (a list missing a chunk is useless); the next refresh sends a whole list again.
 
+var RETRY_FIRST_MS = 1000;
+var RETRY_ATTEMPTS = 5;
 var queue = [];
 var sending = false;
 
@@ -41,14 +47,22 @@ function send(dict) {
 function pump() {
   if (sending || !queue.length) return;
   sending = true;
-  var dict = queue.shift();
-  Pebble.sendAppMessage(dict, function () {
+  attempt(0);
+}
+
+function attempt(tries) {
+  Pebble.sendAppMessage(queue[0], function () {
+    queue.shift();
     sending = false;
     pump();
-  }, function (e) {
-    console.log('sendAppMessage failed: ' + JSON.stringify(e));
-    sending = false;
-    pump();
+  }, function () {
+    if (tries + 1 >= RETRY_ATTEMPTS) {
+      console.log('Watch unreachable: dropped ' + queue.length + ' messages');
+      queue = [];
+      sending = false;
+      return;
+    }
+    setTimeout(function () { attempt(tries + 1); }, RETRY_FIRST_MS * Math.pow(2, tries));
   });
 }
 

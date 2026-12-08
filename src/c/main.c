@@ -3,26 +3,38 @@
 // The phone half (src/pkjs/index.js) talks to Mirepoix and sends the list as text; its header
 // gives the line format and the message keys. This half only draws, checks off and caches.
 //
-// - Battery: no timers and no polling. The screen redraws only when a button is pressed or a
-//   message arrives, and the radio wakes only when the app opens, an item is toggled or the
-//   member asks for a refresh (long press on Select).
+// - Battery: no polling, and no timers except a bounded retry after a failed send. The screen
+//   redraws only when a button is pressed or a message arrives, and the radio wakes only when
+//   the app opens, an item is toggled or the member asks for a refresh (long press on Select).
 // - A toggle flips the row at once and asks the phone to write it; the list the phone sends
-//   back is the truth and replaces the local copy.
-// - The last list is kept in persistent storage (4 KB per app, written in 240-byte pieces), so
-//   it shows at once on launch and stays readable when the phone isn't nearby.
+//   back is the truth and replaces the local copy. Commands wait for the phone's `Ready`, go
+//   one at a time, and are retried with a growing delay (see Messages below).
+// - The last list is kept in persistent storage (versioned; see PERSIST_SCHEMA), so it shows at
+//   once on launch and stays readable when the phone isn't nearby.
 
 #include <pebble.h>
 
 #define MAX_TEXT 8192
 #define MAX_ITEMS 160
 #define MAX_AISLES 32
-#define PERSIST_PIECE 240
+
+// Storage schema 2: the list's length at PERSIST_KEY_LEN, its text in PERSIST_PIECE-byte pieces
+// from PERSIST_KEY_FIRST up. Schema 1 (0.1.0) had no schema key and 240-byte pieces at keys 10-25.
+#define PERSIST_SCHEMA 2
 #define PERSIST_KEY_LEN 1
+#define PERSIST_KEY_SCHEMA 2
 #define PERSIST_KEY_FIRST 10
-#define PERSIST_MAX (PERSIST_PIECE * 16)
+#define PERSIST_PIECE PERSIST_DATA_MAX_LENGTH
+#define PERSIST_V1_PIECES 16
+#define PERSIST_RESERVE 512  // of persist_get_max_size(), left for the two ints and overhead
 
 #define CMD_REFRESH 1
 #define CMD_SET 2
+
+#define QUEUE_MAX 16
+#define ID_MAX 256
+#define RETRY_FIRST_MS 1000
+#define RETRY_ATTEMPTS 5
 
 #define HEADER_H 30
 #define FOOTER_H 20
@@ -34,6 +46,12 @@ typedef struct {
   uint8_t aisle;
   bool checked;
 } Item;
+
+typedef struct {
+  uint8_t cmd;
+  bool checked;
+  char id[ID_MAX];  // a copy: a new list replaces the text Items point into
+} Command;
 
 static Window *s_window;
 static Layer *s_header;
@@ -51,6 +69,13 @@ static int s_aisle_count;
 static bool s_have_list;
 static char s_status[64] = "Connecting…";
 static char s_count_text[24];
+
+static Command s_queue[QUEUE_MAX];  // s_queue[0] is in flight when s_in_flight
+static int s_queue_len;
+static bool s_in_flight;
+static bool s_js_ready;
+static AppTimer *s_retry_timer;
+static int s_attempts;
 
 #define ACCENT PBL_IF_COLOR_ELSE(GColorOrange, GColorBlack)
 #define ACCENT_DARK PBL_IF_COLOR_ELSE(GColorWindsorTan, GColorBlack)
@@ -108,25 +133,36 @@ static void parse_list(void) {
   s_aisle_first[s_aisle_count] = s_item_count;
 }
 
+// Written when a list arrives, which the user asked for. The length goes last, so a list cut off
+// by a full store or a crash is never read back.
 static void save_list(const char *text, size_t len) {
-  if (len > PERSIST_MAX) {
-    persist_delete(PERSIST_KEY_LEN);  // too big to keep: don't show a truncated list later
-    return;
-  }
+  persist_delete(PERSIST_KEY_LEN);
+  if (len > MAX_TEXT || len + PERSIST_RESERVE > persist_get_max_size()) return;
   for (size_t off = 0, key = PERSIST_KEY_FIRST; off < len; off += PERSIST_PIECE, key++) {
     size_t n = len - off < PERSIST_PIECE ? len - off : PERSIST_PIECE;
-    persist_write_data(key, text + off, n);
+    if (persist_write_data(key, text + off, n) != (int)n) return;
   }
   persist_write_int(PERSIST_KEY_LEN, (int32_t)len);
 }
 
+// Schema 1 data is discarded rather than migrated: the phone sends the list again on launch.
+static void migrate_storage(void) {
+  if (persist_exists(PERSIST_KEY_SCHEMA) && persist_read_int(PERSIST_KEY_SCHEMA) == PERSIST_SCHEMA) return;
+  persist_delete(PERSIST_KEY_LEN);
+  for (uint32_t key = PERSIST_KEY_FIRST; key < PERSIST_KEY_FIRST + PERSIST_V1_PIECES; key++) {
+    persist_delete(key);
+  }
+  persist_write_int(PERSIST_KEY_SCHEMA, PERSIST_SCHEMA);
+}
+
 static void load_list(void) {
+  migrate_storage();
   if (!persist_exists(PERSIST_KEY_LEN)) return;
   size_t len = (size_t)persist_read_int(PERSIST_KEY_LEN);
-  if (len > PERSIST_MAX) return;
+  if (len > MAX_TEXT) return;
   for (size_t off = 0, key = PERSIST_KEY_FIRST; off < len; off += PERSIST_PIECE, key++) {
     size_t n = len - off < PERSIST_PIECE ? len - off : PERSIST_PIECE;
-    persist_read_data(key, s_text + off, n);
+    if (persist_read_data(key, s_text + off, n) != (int)n) return;
   }
   s_text[len] = '\0';
   parse_list();
@@ -148,18 +184,117 @@ static void refresh_ui(void) {
 
 // --- Messages ---
 
-static void send_cmd(int cmd, const Item *item) {
-  DictionaryIterator *out;
-  if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
-  dict_write_int32(out, MESSAGE_KEY_Cmd, cmd);
-  if (item) {
-    dict_write_cstring(out, MESSAGE_KEY_ItemId, item->id);
-    dict_write_int32(out, MESSAGE_KEY_Checked, item->checked ? 1 : 0);
+// Commands to the phone wait in a queue and go one at a time: the next is sent from the previous
+// one's outbox_sent. A failed send is retried after 1, 2, 4, 8 and 16 s; after that the queue
+// waits for the next press or reconnection instead of retrying while the user isn't watching.
+// Nothing is sent before PebbleKit JS says Ready, or while the phone is disconnected.
+
+static void set_status(const char *text) {
+  snprintf(s_status, sizeof(s_status), "%s", text);
+  text_layer_set_text(s_footer, s_status);
+}
+
+static void pump(void);
+
+static void retry_fired(void *context) {
+  s_retry_timer = NULL;
+  pump();
+}
+
+static void schedule_retry(void) {
+  if (s_attempts >= RETRY_ATTEMPTS) {
+    s_attempts = 0;
+    set_status("Phone not reachable");
+    return;
   }
-  app_message_outbox_send();
+  s_retry_timer = app_timer_register(RETRY_FIRST_MS << s_attempts, retry_fired, NULL);
+  s_attempts++;
+}
+
+static void pump(void) {
+  if (s_in_flight || s_retry_timer || !s_queue_len || !s_js_ready) return;
+  if (!connection_service_peek_pebble_app_connection()) return;  // connection_changed resumes
+  const Command *c = &s_queue[0];
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) {
+    schedule_retry();
+    return;
+  }
+  dict_write_int32(out, MESSAGE_KEY_Cmd, c->cmd);
+  if (c->cmd == CMD_SET) {
+    dict_write_cstring(out, MESSAGE_KEY_ItemId, c->id);
+    dict_write_int32(out, MESSAGE_KEY_Checked, c->checked ? 1 : 0);
+  }
+  if (app_message_outbox_send() != APP_MSG_OK) {
+    schedule_retry();
+    return;
+  }
+  s_in_flight = true;
+}
+
+// Queues a command, merging it with a queued one for the same item (or a queued refresh).
+// Returns false when it can't be queued.
+static bool enqueue(int cmd, const Item *item) {
+  for (int i = s_in_flight ? 1 : 0; i < s_queue_len; i++) {
+    Command *c = &s_queue[i];
+    if (c->cmd != cmd) continue;
+    if (cmd == CMD_REFRESH) return true;
+    if (strcmp(c->id, item->id) == 0) {
+      c->checked = item->checked;
+      return true;
+    }
+  }
+  if (s_queue_len == QUEUE_MAX) return false;
+  Command *c = &s_queue[s_queue_len];
+  c->cmd = cmd;
+  if (item) {
+    if (strlen(item->id) >= ID_MAX) return false;
+    strcpy(c->id, item->id);
+    c->checked = item->checked;
+  }
+  s_queue_len++;
+  s_attempts = 0;
+  pump();
+  return true;
+}
+
+static void outbox_sent(DictionaryIterator *iter, void *context) {
+  s_in_flight = false;
+  s_attempts = 0;
+  s_queue_len--;
+  memmove(&s_queue[0], &s_queue[1], s_queue_len * sizeof(Command));
+  pump();
+}
+
+static void outbox_failed(DictionaryIterator *iter, AppMessageResult reason, void *context) {
+  s_in_flight = false;
+  if (!connection_service_peek_pebble_app_connection()) {
+    set_status("Phone not connected");
+    return;
+  }
+  set_status("Retrying…");
+  schedule_retry();
+}
+
+static void connection_changed(bool connected) {
+  if (s_retry_timer) {
+    app_timer_cancel(s_retry_timer);
+    s_retry_timer = NULL;
+  }
+  s_attempts = 0;
+  if (connected) {
+    set_status("Phone connected");
+    enqueue(CMD_REFRESH, NULL);  // also sends anything queued while disconnected
+  } else {
+    set_status("Phone not connected");
+  }
 }
 
 static void inbox_received(DictionaryIterator *iter, void *context) {
+  if (dict_find(iter, MESSAGE_KEY_Ready)) {
+    s_js_ready = true;
+    pump();
+  }
   Tuple *chunk = dict_find(iter, MESSAGE_KEY_Chunk);
   if (chunk) {
     Tuple *index = dict_find(iter, MESSAGE_KEY_ChunkIndex);
@@ -184,17 +319,6 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
     strncpy(s_status, status->value->cstring, sizeof(s_status) - 1);
     text_layer_set_text(s_footer, s_status);
   }
-}
-
-static void outbox_failed(DictionaryIterator *iter, AppMessageResult reason, void *context) {
-  snprintf(s_status, sizeof(s_status), "Phone not nearby");
-  text_layer_set_text(s_footer, s_status);
-}
-
-static void connection_changed(bool connected) {
-  snprintf(s_status, sizeof(s_status), connected ? "Phone connected" : "Phone not nearby");
-  text_layer_set_text(s_footer, s_status);
-  if (connected) send_cmd(CMD_REFRESH, NULL);
 }
 
 // --- Menu ---
@@ -288,20 +412,24 @@ static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *d
 static void select_click(MenuLayer *menu, MenuIndex *index, void *ctx) {
   Item *item = (Item *)item_at(index);
   if (!item) {
-    send_cmd(CMD_REFRESH, NULL);
+    enqueue(CMD_REFRESH, NULL);
     return;
   }
+  // No vibration: the row flips on screen, which is the feedback (Core Devices' haptics guidance).
   item->checked = !item->checked;
-  vibes_short_pulse();
-  send_cmd(CMD_SET, item);
-  snprintf(s_status, sizeof(s_status), "Saving…");
+  if (enqueue(CMD_SET, item)) {
+    snprintf(s_status, sizeof(s_status), "Saving…");
+  } else {
+    item->checked = !item->checked;
+    snprintf(s_status, sizeof(s_status), "Can't save: phone unreachable");
+  }
   refresh_ui();
 }
 
 static void select_long_click(MenuLayer *menu, MenuIndex *index, void *ctx) {
   snprintf(s_status, sizeof(s_status), "Refreshing…");
   text_layer_set_text(s_footer, s_status);
-  send_cmd(CMD_REFRESH, NULL);
+  enqueue(CMD_REFRESH, NULL);
 }
 
 // --- Window ---
@@ -363,13 +491,11 @@ static void init(void) {
   window_stack_push(s_window, true);
 
   app_message_register_inbox_received(inbox_received);
+  app_message_register_outbox_sent(outbox_sent);
   app_message_register_outbox_failed(outbox_failed);
   app_message_open(2048, 512);
   connection_service_subscribe((ConnectionHandlers){.pebble_app_connection_handler = connection_changed});
-  if (!connection_service_peek_pebble_app_connection()) {
-    snprintf(s_status, sizeof(s_status), "Phone not nearby");
-    text_layer_set_text(s_footer, s_status);
-  }
+  if (!connection_service_peek_pebble_app_connection()) set_status("Phone not connected");
 }
 
 static void deinit(void) {
