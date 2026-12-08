@@ -6,6 +6,9 @@
 // - Battery: no polling, and no timers except a bounded retry after a failed send. The screen
 //   redraws only when a button is pressed or a message arrives, and the radio wakes only when
 //   the app opens, an item is toggled or the member asks for a refresh (long press on Select).
+//   While the app is open the phone polls Mirepoix and sends a list only when it changed; it
+//   stops polling after 10 minutes without a command, so a press after WAKE_S of silence sends
+//   a refresh, which resumes it (see Live updates in src/pkjs/index.js).
 // - A toggle flips the row at once and asks the phone to write it; the list the phone sends
 //   back is the truth and replaces the local copy. Commands wait for the phone's `Ready`, go
 //   one at a time, and are retried with a growing delay (see Messages below).
@@ -35,6 +38,7 @@
 #define ID_MAX 256
 #define RETRY_FIRST_MS 1000
 #define RETRY_ATTEMPTS 5
+#define WAKE_S (5 * 60)  // half the phone's IDLE_MS, so a member reading the list keeps it polling
 
 #define HEADER_H 30
 #define FOOTER_H 20
@@ -81,6 +85,8 @@ static bool s_in_flight;
 static bool s_js_ready;
 static AppTimer *s_retry_timer;
 static int s_attempts;
+static time_t s_last_command_at;  // when a command was last queued, or the app opened
+static bool s_reloading;          // menu_layer_reload_data can move the selection itself
 
 #define ACCENT PBL_IF_COLOR_ELSE(GColorOrange, GColorBlack)
 #define ACCENT_DARK PBL_IF_COLOR_ELSE(GColorWindsorTan, GColorBlack)
@@ -184,7 +190,9 @@ static void refresh_ui(void) {
   }
   layer_mark_dirty(s_header);
   text_layer_set_text(s_footer, s_status);
+  s_reloading = true;
   menu_layer_reload_data(s_menu);
+  s_reloading = false;
 }
 
 // --- Messages ---
@@ -259,8 +267,14 @@ static bool enqueue(int cmd, const Item *item) {
   }
   s_queue_len++;
   s_attempts = 0;
+  s_last_command_at = time(NULL);
   pump();
   return true;
+}
+
+// After WAKE_S without a command the phone may have stopped polling: refresh on this press.
+static void wake_phone(void) {
+  if (time(NULL) - s_last_command_at >= WAKE_S) enqueue(CMD_REFRESH, NULL);
 }
 
 static void outbox_sent(DictionaryIterator *iter, void *context) {
@@ -430,6 +444,10 @@ static void select_click(MenuLayer *menu, MenuIndex *index, void *ctx) {
   refresh_ui();
 }
 
+static void selection_changed(MenuLayer *menu, MenuIndex new_index, MenuIndex old_index, void *ctx) {
+  if (!s_reloading) wake_phone();
+}
+
 static void select_long_click(MenuLayer *menu, MenuIndex *index, void *ctx) {
   snprintf(s_status, sizeof(s_status), "Refreshing…");
   text_layer_set_text(s_footer, s_status);
@@ -475,6 +493,7 @@ static void window_load(Window *window) {
     .draw_row = draw_row,
     .select_click = select_click,
     .select_long_click = select_long_click,
+    .selection_changed = selection_changed,
   });
   menu_layer_set_highlight_colors(s_menu, ACCENT_DARK, GColorWhite);
   menu_layer_set_click_config_onto_window(s_menu, window);
@@ -499,6 +518,7 @@ static void window_unload(Window *window) {
 }
 
 static void init(void) {
+  s_last_command_at = time(NULL);  // the phone starts polling when the app opens
   load_list();
   s_window = window_create();
   window_set_window_handlers(s_window, (WindowHandlers){.load = window_load, .unload = window_unload});

@@ -12,7 +12,11 @@
 // - `Ready` 1 goes to the watch first; the watch sends nothing until it arrives. Both halves send
 //   one message at a time and retry a failed one with a growing delay.
 // - From the watch: `Cmd` 1 refreshes; `Cmd` 2 checks (`Checked` 1) or unchecks item `ItemId`.
-// - A check the network refused is kept in localStorage and replayed on the next launch, oldest
+// - Live updates: while the app is open, the phone reads the list every POLL_MS and sends it
+//   only when it changed. It stops IDLE_MS (10 min) after the last command from the watch; the
+//   watch sends a refresh on a button press once it has sent nothing for WAKE_S (5 min, half of
+//   IDLE_MS), so a member reading the list keeps the updates coming.
+// - A check the network refused is kept in localStorage and replayed on the next read, oldest
 //   first, with `intent_at` set to when it was made, so a partner's later change wins (#8819).
 //   Reads send `store: "all"`, as the iPhone app does.
 
@@ -59,6 +63,7 @@ function attempt(tries) {
     if (tries + 1 >= RETRY_ATTEMPTS) {
       console.log('Watch unreachable: dropped ' + queue.length + ' messages');
       queue = [];
+      shownList = shownStatus = null;  // the watch may lack what was dropped
       sending = false;
       return;
     }
@@ -66,7 +71,14 @@ function attempt(tries) {
   });
 }
 
-function status(text) { send({ Status: text }); }
+// What the watch shows from this session, so a poll that finds nothing new sends nothing.
+var shownList = null;
+var shownStatus = null;
+
+function status(text) {
+  shownStatus = text;
+  send({ Status: text });
+}
 
 function clean(s) {
   return String(s == null ? '' : s).replace(/[\t\n\r]/g, ' ').replace(/\u00a0/g, ' ');
@@ -89,6 +101,7 @@ function encode(list) {
 function pushList(list, note) {
   var text = encode(list);
   localStorage.setItem('lastList', text);
+  shownList = text;
   var count = Math.max(1, Math.ceil(text.length / CHUNK));
   for (var i = 0; i < count; i++) {
     send({ Chunk: text.substr(i * CHUNK, CHUNK), ChunkIndex: i, ChunkLast: i === count - 1 ? 1 : 0 });
@@ -148,37 +161,61 @@ function failure(code) {
   return 'Server error ' + code;
 }
 
-function refresh() {
-  if (!settings()) return status('Set up in the Pebble app');
+// Counts write starts and ends. A read that overlapped a write is dropped, since it may hold the
+// list from before the write; the write's own answer carries the newer list.
+var writes = 0;
+var readFailed = false;  // the footer shows a read error, which the next good read replaces
+
+// Reads the list and sends it. A quiet read (a poll) sends nothing when nothing changed, so the
+// watch's Bluetooth stays in its low-power state, and repeats an error only when it differs.
+function refresh(quiet) {
+  if (!settings()) {
+    if (!quiet) status('Set up in the Pebble app');
+    return;
+  }
+  var startedAt = writes;
   op('groceries.list', { store: 'all' }, function (code, json) {
+    if (writes !== startedAt) return;
     if (code === 200 && json && json.result) {
-      pushList(json.result, 'Updated ' + timeNow());
+      var note = 'Updated ' + timeNow();
+      if (!quiet || encode(json.result) !== shownList) {
+        pushList(json.result, note);
+      } else if (readFailed) {
+        status(note);
+      }
+      readFailed = false;
     } else {
-      status(failure(code) + ' - saved list');
+      readFailed = true;
+      var text = failure(code) + ' - saved list';
+      if (!quiet || text !== shownStatus) status(text);
     }
   });
 }
 
 // Replays writes the network refused earlier, then refreshes. A refused write that the server
 // answered (a 4xx other than 429) is dropped: sending it again would get the same answer.
-function drain() {
+function drain(quiet) {
   var list = pending();
-  if (!list.length || !settings()) return refresh();
+  if (!list.length || !settings()) return refresh(quiet);
   var next = list[0];
+  writes++;
   op(next.checked ? 'groceries.check' : 'groceries.uncheck',
     { items: [{ id: next.id }], store: 'all', intent_at: next.at },
     function (code) {
-      if (code === 0 || code === 429 || code >= 500) return refresh();
+      writes++;
+      if (code === 0 || code === 429 || code >= 500) return refresh(quiet);
       savePending(pending().slice(1));
-      drain();
+      drain(quiet);
     });
 }
 
 function setChecked(id, checked) {
   if (!settings()) return status('Set up in the Pebble app');
   var at = new Date().toISOString();
+  writes++;
   op(checked ? 'groceries.check' : 'groceries.uncheck', { items: [{ id: id }], store: 'all' },
     function (code, json) {
+      writes++;
       if (code === 200 && json && json.result && json.result.list) {
         pushList(json.result.list, json.outcome === 'done' ? 'Saved ' + timeNow() : clean(json.summary));
       } else if (code === 0 || code === 429 || code >= 500) {
@@ -193,13 +230,38 @@ function setChecked(id, checked) {
     });
 }
 
+// --- Live updates ---
+// Mirepoix's agent API has no push, so the phone asks. Core Devices' guidance wants network use
+// predictable and started by the user: polling runs only while the app is open (PebbleKit JS
+// stops when it closes), at a fixed pace, and stops IDLE_MS after the user's last press that
+// reached the phone. A poll costs the watch nothing unless the list changed. 30 s is 120 reads
+// an hour at most, a tenth of the kitchen's hourly allowance shared by all its tokens.
+
+var POLL_MS = 30 * 1000;
+var IDLE_MS = 10 * 60 * 1000;
+var lastCommandAt = Date.now();
+var pollTimer = null;
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(function () {
+    pollTimer = null;
+    if (Date.now() - lastCommandAt >= IDLE_MS) return;
+    if (!sending) drain(true);  // skip while the watch is still receiving the last list
+    schedulePoll();
+  }, POLL_MS);
+}
+
 Pebble.addEventListener('ready', function () {
   send({ Ready: 1 });
   drain();
+  schedulePoll();
 });
 
 Pebble.addEventListener('appmessage', function (e) {
   var p = e.payload;
+  lastCommandAt = Date.now();
+  schedulePoll();
   if (p.Cmd === CMD_REFRESH) {
     drain();
   } else if (p.Cmd === CMD_SET && typeof p.ItemId === 'string') {
