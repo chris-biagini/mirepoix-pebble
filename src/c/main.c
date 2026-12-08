@@ -58,6 +58,11 @@ static Layer *s_header;
 static MenuLayer *s_menu;
 static TextLayer *s_footer;
 
+// Allo (resources/fonts, SIL OFL; see Allo-OFL.txt), loaded with the window. The quantity line
+// is 15 px rather than the 18 px Core Devices suggests for secondary text: at 18 a two-line row
+// no longer fits three items and an aisle on screen.
+static GFont s_font_title, s_font_count, s_font_aisle, s_font_name, s_font_checked, s_font_qty, s_font_footer;
+
 static char s_text[MAX_TEXT + 1];      // the parsed list: Items point into it
 static char s_incoming[MAX_TEXT + 1];  // chunks being received
 static size_t s_incoming_len;
@@ -344,7 +349,7 @@ static const Item *item_at(MenuIndex *index) {
 static int16_t cell_height(MenuLayer *menu, MenuIndex *index, void *ctx) {
   const Item *item = item_at(index);
   if (!item) return 80;
-  return item->quantity[0] ? 46 : 34;
+  return item->quantity[0] ? 50 : 36;
 }
 
 static void draw_header(GContext *ctx, const Layer *cell, uint16_t section, void *data) {
@@ -352,9 +357,8 @@ static void draw_header(GContext *ctx, const Layer *cell, uint16_t section, void
   graphics_context_set_fill_color(ctx, AISLE_BG);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
   graphics_context_set_text_color(ctx, ACCENT_DARK);
-  graphics_draw_text(ctx, s_aisles[section], fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
-                     GRect(8, 2, b.size.w - 16, 18), GTextOverflowModeTrailingEllipsis,
-                     GTextAlignmentLeft, NULL);
+  graphics_draw_text(ctx, s_aisles[section], s_font_aisle, GRect(8, 3, b.size.w - 16, 19),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 }
 
 static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *data) {
@@ -364,7 +368,7 @@ static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *d
   if (!item) {
     graphics_context_set_text_color(ctx, selected ? GColorWhite : MUTED);
     const char *msg = s_have_list ? "Nothing to buy." : "Open the Pebble app, then Mirepoix's settings, to connect.";
-    graphics_draw_text(ctx, msg, fonts_get_system_font(FONT_KEY_GOTHIC_18), GRect(10, 6, b.size.w - 20, b.size.h - 8),
+    graphics_draw_text(ctx, msg, s_font_checked, GRect(10, 6, b.size.w - 20, b.size.h - 8),
                        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
     return;
   }
@@ -388,8 +392,8 @@ static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *d
   int x = 34;
   int w = b.size.w - x - 6;
   bool two = item->quantity[0];
-  GFont name_font = fonts_get_system_font(item->checked ? FONT_KEY_GOTHIC_18 : FONT_KEY_GOTHIC_18_BOLD);
-  GRect name_box = GRect(x, two ? 2 : 6, w, 22);
+  GFont name_font = item->checked ? s_font_checked : s_font_name;
+  GRect name_box = GRect(x, two ? 3 : 7, w, 26);
   graphics_context_set_text_color(ctx, fg);
   graphics_draw_text(ctx, item->name, name_font, name_box, GTextOverflowModeTrailingEllipsis,
                      GTextAlignmentLeft, NULL);
@@ -399,12 +403,12 @@ static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *d
                                                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
     graphics_context_set_stroke_color(ctx, fg);
     graphics_context_set_stroke_width(ctx, 1);
-    int y = name_box.origin.y + 13;
+    int y = name_box.origin.y + 12;
     graphics_draw_line(ctx, GPoint(x, y), GPoint(x + size.w, y));
   }
   if (two) {
     graphics_context_set_text_color(ctx, selected ? GColorWhite : MUTED);
-    graphics_draw_text(ctx, item->quantity, fonts_get_system_font(FONT_KEY_GOTHIC_14), GRect(x, 24, w, 18),
+    graphics_draw_text(ctx, item->quantity, s_font_qty, GRect(x, 28, w, 20),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   }
 }
@@ -439,15 +443,23 @@ static void draw_title(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, ACCENT);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
   graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, "Groceries", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), GRect(8, -2, 110, 28),
+  graphics_draw_text(ctx, "Groceries", s_font_title, GRect(8, 2, 110, 28),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-  graphics_draw_text(ctx, s_count_text, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-                     GRect(b.size.w - 96, 3, 88, 22), GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+  graphics_draw_text(ctx, s_count_text, s_font_count, GRect(b.size.w - 96, 6, 88, 22),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
 }
 
 static void window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect b = layer_get_bounds(root);
+
+  s_font_title = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ALLO_BOLD_22));
+  s_font_count = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ALLO_SEMIBOLD_16));
+  s_font_aisle = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ALLO_BOLD_14));
+  s_font_name = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ALLO_SEMIBOLD_18));
+  s_font_checked = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ALLO_REGULAR_18));
+  s_font_qty = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ALLO_REGULAR_15));
+  s_font_footer = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ALLO_REGULAR_14));
 
   s_header = layer_create(GRect(0, 0, b.size.w, HEADER_H));
   layer_set_update_proc(s_header, draw_title);
@@ -471,7 +483,7 @@ static void window_load(Window *window) {
   s_footer = text_layer_create(GRect(0, b.size.h - FOOTER_H, b.size.w, FOOTER_H));
   text_layer_set_background_color(s_footer, GColorBlack);
   text_layer_set_text_color(s_footer, GColorWhite);
-  text_layer_set_font(s_footer, fonts_get_system_font(FONT_KEY_GOTHIC_14));
+  text_layer_set_font(s_footer, s_font_footer);
   text_layer_set_text_alignment(s_footer, GTextAlignmentCenter);
   layer_add_child(root, text_layer_get_layer(s_footer));
 
@@ -482,6 +494,8 @@ static void window_unload(Window *window) {
   menu_layer_destroy(s_menu);
   layer_destroy(s_header);
   text_layer_destroy(s_footer);
+  GFont fonts[] = {s_font_title, s_font_count, s_font_aisle, s_font_name, s_font_checked, s_font_qty, s_font_footer};
+  for (size_t i = 0; i < ARRAY_LENGTH(fonts); i++) fonts_unload_custom_font(fonts[i]);
 }
 
 static void init(void) {
