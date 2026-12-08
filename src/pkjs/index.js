@@ -175,6 +175,7 @@ function drain() {
 }
 
 function setChecked(id, checked) {
+  if (!settings()) return status('Set up in the Pebble app');
   var at = new Date().toISOString();
   op(checked ? 'groceries.check' : 'groceries.uncheck', { items: [{ id: id }], store: 'all' },
     function (code, json) {
