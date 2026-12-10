@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Runs when an orb starts and each time it wakes, with the thread's secrets available.
+#
+# Restores the owner's `pebble login` from the personal Amp secret PEBBLE_FIREBASE_CREDENTIALS
+# (the saved firebase_oauth_storage.json), because the browser sign-in can't call back into an
+# orb (see Shipping in AGENTS.md). It writes the file only when it's missing: pebble-tool refreshes
+# the token in place, and the secret holds an older copy. Setup can't do this, since it gets no
+# personal secrets and its result is shared with other members.
+set -euo pipefail
+
+dir="$HOME/.local/share/pebble-sdk/oauth_firebase"
+file="$dir/firebase_oauth_storage.json"
+if [[ -n "${PEBBLE_FIREBASE_CREDENTIALS:-}" && ! -s "$file" ]]; then
+  mkdir -p "$dir"
+  (umask 077 && printf '%s' "$PEBBLE_FIREBASE_CREDENTIALS" > "$file")
+  echo "Restored pebble login from PEBBLE_FIREBASE_CREDENTIALS"
+fi
