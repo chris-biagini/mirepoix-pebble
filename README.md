@@ -10,9 +10,14 @@ Your [Mirepoix](https://mirepoix.recipes) grocery list on a Pebble Time 2.
 ## How it works
 
 - **`src/c/main.c`** runs on the watch. It's written in C because native code with no timers or polling is easiest on the battery.
-- **`src/pkjs/index.js`** runs on your phone, inside the Pebble app. It calls the Mirepoix agent API (`groceries.list`, `groceries.check`, `groceries.uncheck`) with your token and sends the list to the watch.
+- **`src/plugin/index.js`** runs on your phone, inside the Pebble app. It's a Pebble plugin, the only part that talks to Mirepoix (`groceries.list`, `.check`, `.uncheck` and `.add`), and the only part that can read your token, which the phone keeps encrypted.
+  - It also makes Mirepoix a place Index can put list items: pick Mirepoix as your Lists destination in the Pebble app, then say "add eggs to groceries". Reminders with a time are refused.
+  - Turn on **Undo on the watch** in the app's settings to get a notification after each add, with an Undo button that puts the list back.
   - A check-off that can't reach the server is saved on the phone and sent later.
   - Network access is limited to `mirepoix.recipes`.
+- **`src/pkjs/index.js`** runs next to it on your phone. It reads the list from the plugin and sends it to the watch.
+
+It needs the Pebble app 2.0.0 or later, the first with plugins.
 
 ## Build and install
 

@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- Mirepoix's settings page, bundled in the pbw (package.json configPage). It talks only to this
+     app's plugin, which checks the token with Mirepoix and keeps it in secure storage. -->
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mirepoix</title>
+<style>
+body{font:17px -apple-system,system-ui,sans-serif;margin:0;padding:20px;background:#faf7f2;color:#2b2622}
+h1{font-size:24px;margin:0 0 4px}p{color:#6b625a;margin:0 0 20px;line-height:1.4}
+label{display:block;font-weight:600;margin:16px 0 6px}
+input{width:100%;box-sizing:border-box;font:inherit;padding:12px;border:1px solid #d8cfc4;border-radius:10px;background:#fff}
+button{margin-top:24px;width:100%;font:inherit;font-weight:600;padding:14px;border:0;border-radius:12px;background:#c2410c;color:#fff}
+button:disabled{opacity:.5}
+#note{margin:16px 0 0;min-height:1.4em}
+.toggle{display:flex;gap:12px;align-items:flex-start;margin:28px 0 0;padding-top:20px;border-top:1px solid #e7dfd4}
+.toggle input{width:22px;height:22px;margin:2px 0 0;flex:none;accent-color:#c2410c}
+.toggle label{margin:0}.toggle span{display:block;font-weight:400;color:#6b625a;margin-top:4px;line-height:1.4}#note.error{color:#b91c1c}#note.ok{color:#15803d}
+</style></head><body>
+<h1>Mirepoix</h1>
+<p>Create a token in Mirepoix under Settings, Apps and tokens, with Read and change, then paste it here.</p>
+<form id="f">
+<label for="server">Server</label><input id="server" type="url" required value="https://mirepoix.recipes">
+<label for="token">Token</label><input id="token" required autocomplete="off" autocapitalize="off" placeholder="mrp_…">
+<button id="save" disabled>Save</button>
+<p id="note"></p>
+</form>
+<div class="toggle">
+<input type="checkbox" id="undo" disabled>
+<label for="undo">Undo on the watch<span>After Index adds an item, show it on your watch with an Undo button. Each add buzzes the watch.</span></label>
+</div>
+<script>
+var form = document.getElementById('f');
+var note = document.getElementById('note');
+var button = document.getElementById('save');
+var undo = document.getElementById('undo');
+
+undo.onchange = function () {
+  undo.disabled = true;
+  Pebble.sendMessage('plugin', { type: 'undo', on: undo.checked }).then(function (reply) {
+    undo.checked = !!(reply && reply.undo);
+    undo.disabled = false;
+  });
+};
+
+function say(text, kind) {
+  note.textContent = text;
+  note.className = kind || '';
+}
+
+Pebble.addEventListener('ready', function (e) {
+  if (e.target !== 'plugin') return;
+  Pebble.sendMessage('plugin', { type: 'get' }).then(function (s) {
+    if (s.server) document.getElementById('server').value = s.server;
+    undo.checked = !!s.undo;
+    undo.disabled = false;
+    if (s.configured) {
+      document.getElementById('token').placeholder = 'Saved; paste a new one to replace it';
+      say('Connected to ' + s.kitchen + '.', 'ok');
+    }
+    button.disabled = false;
+  });
+});
+
+form.onsubmit = function (e) {
+  e.preventDefault();
+  button.disabled = true;
+  say('Checking the token…');
+  Pebble.sendMessage('plugin', {
+    type: 'save',
+    server: document.getElementById('server').value,
+    token: document.getElementById('token').value,
+  }).then(function (reply) {
+    button.disabled = false;
+    if (reply && reply.ok) {
+      document.getElementById('token').value = '';
+      say('Connected to ' + reply.kitchen + '. Your list is on its way to the watch.', 'ok');
+    } else {
+      say((reply && reply.error) || 'Something went wrong.', 'error');
+    }
+  });
+};
+</script>
+</body></html>

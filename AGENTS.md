@@ -1,11 +1,12 @@
 # Mirepoix for Pebble
 
-A Pebble watchapp that shows a Mirepoix grocery list aisle by aisle and checks items off. Two halves:
+A Pebble watchapp that shows a Mirepoix grocery list aisle by aisle and checks items off, plus a plugin that Index can add items through. Three parts:
 
 - `src/c/main.c` runs on the watch: it draws the list, toggles items, and caches the last list.
-- `src/pkjs/index.js` runs on the phone inside the Pebble app (PebbleKit JS). It calls the Mirepoix agent API and sends the list to the watch.
+- `src/pkjs/index.js` runs on the phone inside the Pebble app (PebbleKit JS). It reads the list from the plugin and sends it to the watch.
+- `src/plugin/index.js` is the app's [plugin](https://developer.repebble.com/guides/plugins.md), also on the phone. It is the only code that calls the Mirepoix agent API, and the only code that can read the API token (`Pebble.secureStorage`). Its sources and actions are declared under `pebble.plugin` in `package.json`; `src/config.html` is the settings page that talks to it.
 
-The wire contract between the two halves (line format, chunking, `Cmd` values) is in the header comment of both files, and the keys are in `messageKeys` in `package.json`. A change to the contract updates all three in the same commit.
+The wire contract between the watch and PebbleKit JS (line format, chunking, `Cmd` values) is in the header comment of both files, and the keys are in `messageKeys` in `package.json`. A change to the contract updates all three in the same commit.
 
 ## Being a good Pebble citizen
 
@@ -53,7 +54,7 @@ We follow Core Devices' guidance for Pebble apps: the [best practices](https://d
 
 ### Privacy and publishing
 
-- The API token lives only in the phone's `localStorage`. Never log it, send it to the watch, or include it in screenshots or fixtures.
+- The API token lives only in the plugin's `Pebble.secureStorage`. Never log it, send it to the watch, or include it in screenshots or fixtures.
 - Collect nothing beyond what the list needs. Anything user- or device-identifying requires the user's consent first.
 - Keep `uuid` the same forever, since it's how the appstore matches releases. Each release gets a new numeric `version` (`major.minor.0`).
 - "Pebble" appears only referentially ("Mirepoix for Pebble"), never as part of the app name, and never with Pebble logos.

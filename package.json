@@ -13,14 +13,116 @@
     "enableMultiJS": true,
     "targetPlatforms": ["emery"],
     "capabilities": ["configurable"],
+    "configPage": "src/config.html",
     "usesPermissions": [
       {
         "name": "Internet",
         "parameters": { "domains": ["mirepoix.recipes"] },
-        "reason": "To read your grocery list and check items off",
+        "reason": "To read your grocery list and change it",
+        "required": true
+      },
+      {
+        "name": "ShowNotifications",
+        "reason": "To offer Undo on your watch after Index adds an item, if you turn it on",
+        "required": false
+      },
+      {
+        "name": "ReadList",
+        "plugin": "6ec34c6a-b918-47c9-96e3-c81e36c69830",
+        "reason": "To show your grocery list on the watch",
+        "required": true
+      },
+      {
+        "name": "ChangeList",
+        "plugin": "6ec34c6a-b918-47c9-96e3-c81e36c69830",
+        "reason": "To check items off from the watch, and undo an add",
         "required": true
       }
     ],
+    "plugin": {
+      "description": "Your Mirepoix grocery list. Adds the items you tell Index to your list, and serves the list to the Mirepoix watch app.",
+      "script": "src/plugin/index.js",
+      "definesPermissions": [
+        { "name": "ReadList", "label": "Read your grocery list", "kind": "read" },
+        { "name": "ChangeList", "label": "Change your grocery list", "kind": "write" }
+      ],
+      "sources": [
+        {
+          "category": "groceries",
+          "items": ["item"],
+          "properties": {
+            "name": ["longText"],
+            "quantity": ["longText"],
+            "aisle": ["longText"],
+            "checked": ["boolean"]
+          },
+          "supportsMultiple": true,
+          "callerPermissions": ["ReadList"],
+          "suggestedRefreshIntervalSec": 30
+        },
+        {
+          "category": "reminders",
+          "items": ["configured"],
+          "properties": { "name": ["shortText"], "configured": ["boolean", "shortText"] },
+          "suggestedRefreshIntervalSec": 60
+        },
+        {
+          "category": "reminders",
+          "items": ["list"],
+          "properties": { "name": ["shortText"] },
+          "supportsMultiple": true,
+          "suggestedRefreshIntervalSec": 3600
+        }
+      ],
+      "actions": [
+        {
+          "name": "create_reminder",
+          "description": "Add an item to the Mirepoix grocery list, in the person's own words. Refuses a due time: Mirepoix keeps groceries, not timed reminders.",
+          "parameters": {
+            "type": "object",
+            "required": ["title"],
+            "properties": {
+              "title": { "type": "string", "minLength": 1, "description": "The item, as the person said it." },
+              "due_iso": { "type": "string", "format": "date-time", "description": "Refused when present." },
+              "timezone": { "type": "string" },
+              "notify_before_ms": { "type": "integer", "minimum": 0 },
+              "instanceId": { "type": "string", "description": "The list from reminders/list; there is only Groceries." }
+            }
+          },
+          "targets": ["reminders/list"]
+        },
+        {
+          "name": "set_checked",
+          "description": "Check an item off the Mirepoix grocery list, or back on.",
+          "parameters": {
+            "type": "object",
+            "required": ["id", "checked"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "description": "The item's instanceId from groceries/item." },
+              "checked": { "type": "boolean" },
+              "intent_at": { "type": "string", "format": "date-time", "description": "When the person acted, for a check sent late." }
+            }
+          },
+          "targets": ["groceries/item"],
+          "callerPermissions": ["ChangeList"]
+        },
+        {
+          "name": "remove_item",
+          "description": "Take an item off the Mirepoix grocery list. Undoes an add that put a new item on the list.",
+          "parameters": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "description": "The item's instanceId from groceries/item." }
+            }
+          },
+          "targets": ["groceries/item"],
+          "destructive": true,
+          "requiresConfirmation": true,
+          "callerPermissions": ["ChangeList"]
+        }
+      ]
+    },
     "watchapp": {
       "watchface": false
     },
